@@ -1,0 +1,117 @@
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: { origin: "*" } // Mengizinkan koneksi dari domain Vercel/Netlify Anda
+});
+
+const rooms = {};
+
+// Generator Kode Room Unik (6 Karakter)
+function generateRoomCode() {
+  return Math.random().toString(36).substring(2, 8).toUpperCase();
+}
+
+io.on('connection', (socket) => {
+  console.log('User terhubung:', socket.id);
+
+  // 1. Buat Room Baru
+  socket.on('createRoom', ({ playerName, topicId }) => {
+    const roomCode = generateRoomCode();
+    rooms[roomCode] = {
+      id: roomCode,
+      topicId: topicId,
+      currentTurnIndex: 0,
+      players: [{
+        id: socket.id,
+        name: playerName,
+        position: 1,
+        isHost: true
+      }]
+    };
+
+    socket.join(roomCode);
+    socket.emit('roomCreated', { roomCode, roomData: rooms[roomCode] });
+  });
+
+  // 2. Gabung Room via Kode / Link
+  socket.on('joinRoom', ({ playerName, roomCode }) => {
+    const room = rooms[roomCode];
+    if (!room) {
+      socket.emit('errorMessage', 'Room tidak ditemukan!');
+      return;
+    }
+
+    if (room.players.length >= 4) {
+      socket.emit('errorMessage', 'Room sudah penuh (Maksimal 4 pemain)!');
+      return;
+    }
+
+    const newPlayer = {
+      id: socket.id,
+      name: playerName,
+      position: 1,
+      isHost: false
+    };
+
+    room.players.push(newPlayer);
+    socket.join(roomCode);
+
+    io.to(roomCode).emit('playerJoined', { roomData: room });
+  });
+
+  // 3. Sinyal Lempar Dadu & Pergerakan Pion
+  socket.on('rollDice', ({ roomCode, diceValue }) => {
+    const room = rooms[roomCode];
+    if (!room) return;
+
+    const currentPlayer = room.players[room.currentTurnIndex];
+    if (currentPlayer.id !== socket.id) return; // Mencegah lempar dadu di luar giliran
+
+    // Hitung posisi baru
+    let newPosition = currentPlayer.position + diceValue;
+    if (newPosition > 100) newPosition = 100; // Maksimal petak 100
+
+    // Logika Sederhana Ular & Tangga (Bisa disesuaikan)
+    const snakesAndLadders = {
+      4: 14, 9: 31, 20: 38, 28: 84, // Tangga (Naik)
+      17: 7, 54: 34, 62: 19, 98: 79  // Ular (Turun)
+    };
+
+    if (snakesAndLadders[newPosition]) {
+      newPosition = snakesAndLadders[newPosition];
+    }
+
+    currentPlayer.position = newPosition;
+
+    // Pindah Giliran ke Pemain Berikutnya
+    room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
+
+    // Broadcast Pembaruan Status ke Semua Pemain di Room
+    io.to(roomCode).emit('gameStateUpdated', {
+      diceValue,
+      updatedPlayerId: currentPlayer.id,
+      newPosition,
+      roomData: room
+    });
+  });
+
+  socket.on('disconnect', () => {
+    // Hapus pemain yang terputus dari room
+    for (const roomCode in rooms) {
+      const room = rooms[roomCode];
+      room.players = room.players.filter(p => p.id !== socket.id);
+      if (room.players.length === 0) {
+        delete rooms[roomCode];
+      } else {
+        io.to(roomCode).emit('playerJoined', { roomData: room });
+      }
+    }
+  });
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => console.log(`Server Socket.io berjalan di port ${PORT}`));
